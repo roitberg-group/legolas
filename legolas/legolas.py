@@ -589,6 +589,12 @@ def main():
         default="all",
         help="Output file format: csv, parquet, pdbcs, or all (default)",
     )
+    parser.add_argument(
+        "-d",
+        "--output_dir",
+        default=".",
+        help="Directory where output files are written (default: current directory)",
+    )
     args = parser.parse_args()
     interested_atypes = args.interested_atypes
 
@@ -603,7 +609,7 @@ def main():
             input_file, args.topology, interested_atypes, args.batch_size, model)
         print(df)
 
-        stem = Path(input_file).stem
+        stem = os.path.join(args.output_dir, Path(input_file).stem)
 
         # Save to CSV, Parquet, PDB
         if args.output in ["csv", "all"]:
