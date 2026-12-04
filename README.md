@@ -31,7 +31,11 @@ designed to be run on either CPUs or GPUs.
 conda env create -f legolas_env.yaml
 conda activate legolas
 ```
-3. (optional) Install the TorchANI 2.0 compiled extensions. LEGOLAS is most efficient with them.
+3. Install LEGOLAS in the environment:
+```bash
+pip install .
+```
+4. (optional) Install the TorchANI 2.0 compiled extensions. LEGOLAS is most efficient with them.
 
 ```bash
 # torchani provides the "ani" CLI command
@@ -44,24 +48,37 @@ ani build-extensions
 
 ```bash
 # atypes = HA, H, CA, CB, C, N
-python legolas.py <COORDINATES_FILE(S)> [-b BATCH_SIZE] [-atype REQUESTED_ATYPES] [-t TOPOLOGY] [-o OUTPUT_FILETYPE]
+legolas <COORDINATES_FILE(S)> [-b BATCH_SIZE] [-atype REQUESTED_ATYPES] [-t TOPOLOGY] [-o OUTPUT_FILETYPE] [-d OUTPUT_DIR]
 ```
 
 ### Examples:
 
 ```bash
 # All atom types:
-python legolas.py data/A001_1KF3A.pdbH
+legolas test/data/A001_1KF3A.pdbH
 
 # Specfy atom types:
-python legolas.py data/A001_1KF3A.pdbH -atype H,C,N
+legolas test/data/A001_1KF3A.pdbH -atype H,C,N
 
 # Run on molecular dynamics trajectory:
-python legolas.py data/{trajectory_file}.nc -t data/{topology_file}.parm7
+legolas test/data/{trajectory_file}.nc -t data/{topology_file}.parm7
 
 # Specify output file type ("csv", "parquet", "pdbcs", "all", default=all)
 # pdbcs output file type is only available for PDB inputs (not trajectories)
-python legolas.py data/A001_1KF3A.pdbH -o csv,pdbcs
+legolas test/data/A001_1KF3A.pdbH -o csv,pdbcs
+
+# Write the output files to another directory
+legolas test/data/A001_1KF3A.pdbH -d results
+```
+
+### To use LEGOLAS from Python:
+
+```python
+from legolas import predict
+
+# Returns a pandas DataFrame with the same columns as the .csv output
+df = predict("test/data/A001_1KF3A.pdbH")
+df = predict("trajectory.nc", topology="topology.parm7", interested_atypes=["H", "CA"])
 ```
 
 ### Expected `.csv` Output
