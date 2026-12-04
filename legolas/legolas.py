@@ -22,6 +22,9 @@ NUM_MODELS = 5
 # Atom types predicted by default
 DEFAULT_ATYPES = ["H", "CA", "CB", "C", "N", "HA"]
 
+# Directory with the ensemble model weights, shipped with the package
+MODELS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ens_models")
+
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # Since MDtraj is the one reading the coordinates, we can accept all its supported formats
@@ -516,7 +519,52 @@ def write_pdbCS(input_pdb_path, df, output_pdbcs_path):
                 f_out.write(line)
 
 
-if __name__ == "__main__":
+def get_model_paths(interested_atypes=DEFAULT_ATYPES, models_dir=MODELS_DIR):
+    """Gets the paths to the 5 ensemble models of every atom type."""
+    model_paths = {}
+    for atype in interested_atypes:
+        model_paths[atype] = [
+            os.path.join(models_dir, f"ens_model_{i+1}_{atype}.pt")
+            for i in range(NUM_MODELS)
+        ]
+    return model_paths
+
+
+def load_entry(input_file, topology=None, interested_atypes=DEFAULT_ATYPES):
+    """Loads a PDB or trajectory file according to its extension."""
+    # Get the file extension
+    _, file_extension = os.path.splitext(input_file)
+
+    # Determine file type and load accordingly
+    format = file_extension.lower()
+    if format.startswith(".pdb"):
+        return load_and_validate_file(
+            input_file, PDB=True, interested_atypes=interested_atypes)
+    if format in MDTRAJ_SUPPORTED_FORMATS:
+        if topology is None:
+            raise ValueError("Topology file is required for trajectory files")
+        return load_and_validate_file(
+            input_file, topology=topology, TRAJECTORY=True,
+            interested_atypes=interested_atypes)
+    raise RuntimeError(f'Not supported file format "{format}"')
+
+
+def predict(
+    input_file,
+    topology=None,
+    interested_atypes=DEFAULT_ATYPES,
+    batch_size=10,
+    model=None,
+):
+    """Predicts the chemical shifts of a PDB or trajectory file."""
+    entry = load_entry(input_file, topology, interested_atypes).to(device)
+    if model is None:
+        model = ChemicalShiftPredictor(get_model_paths(interested_atypes)).to(device)
+    df = model(entry, batch_size)
+    return df.sort_values(by=["SEQ_ID", "ATOM_TYPE"]).reset_index(drop=True)
+
+
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "input_files",
@@ -544,40 +592,15 @@ if __name__ == "__main__":
     args = parser.parse_args()
     interested_atypes = args.interested_atypes
 
-    # Call 5 models
-    script_dir = os.path.dirname(os.path.realpath(__file__))
-    model_paths = {}
-    for atype in interested_atypes:
-        model_paths[atype] = [
-            os.path.join(script_dir, "ens_models", f"ens_model_{i+1}_{atype}.pt")
-            for i in range(NUM_MODELS)
-        ]
+    # Call 5 models, loaded once for all input files
+    model_paths = get_model_paths(interested_atypes)
+    model = ChemicalShiftPredictor(model_paths).to(device)
 
     # Can accept single or multiple files
     for input_file in args.input_files:
-        # Get the file extension
-        _, file_extension = os.path.splitext(input_file)
-
-        # Determine file type and load accordingly
-        entry = None
-        format = file_extension.lower()
-        if format.startswith(".pdb"):
-            entry = load_and_validate_file(
-                input_file, PDB=True, interested_atypes=interested_atypes)
-        elif format in MDTRAJ_SUPPORTED_FORMATS:
-            if args.topology is None:
-                raise ValueError("Topology file is required for trajectory files")
-            entry = load_and_validate_file(
-                input_file, topology=args.topology, TRAJECTORY=True,
-                interested_atypes=interested_atypes)
-        else:
-            raise RuntimeError(f'Not supported file format "{format}"')
-
         # Run LEGOLAS
-        entry = entry.to(device)
-        model = ChemicalShiftPredictor(model_paths).to(device)
-        df = model(entry, args.batch_size)
-        df = df.sort_values(by=["SEQ_ID", "ATOM_TYPE"]).reset_index(drop=True)
+        df = predict(
+            input_file, args.topology, interested_atypes, args.batch_size, model)
         print(df)
 
         stem = Path(input_file).stem
@@ -593,9 +616,14 @@ if __name__ == "__main__":
             df.to_parquet(parquet_file, index=False)
             print(f"Saved to {parquet_file}")
 
+        _, file_extension = os.path.splitext(input_file)
         if args.output in ["pdbcs", "all"] and file_extension.lower().startswith(
             ".pdb"
         ):
             pdbcs_file = stem + "_cs.pdb"
             write_pdbCS(input_file, df, pdbcs_file)
             print(f"Saved to {pdbcs_file}")
+
+
+if __name__ == "__main__":
+    main()
