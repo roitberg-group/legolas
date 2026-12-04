@@ -19,6 +19,9 @@ from .functions import NMR, ens_means, ens_stdevs
 
 NUM_MODELS = 5
 
+# Atom types predicted by default
+DEFAULT_ATYPES = ["H", "CA", "CB", "C", "N", "HA"]
+
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 # Since MDtraj is the one reading the coordinates, we can accept all its supported formats
@@ -40,7 +43,7 @@ class EntryPDB:
     SUPPORTED_SPECIES = ["H", "C", "N", "O", "S"]
     ALLOWED_HETFLAG = ["", "W", "H_DOD"]
 
-    def __init__(self, structure: Structure):
+    def __init__(self, structure: Structure, interested_atypes=DEFAULT_ATYPES):
         self.atypes = []
         self.species = []
         self.chemical_shifts = []
@@ -132,7 +135,7 @@ class EntryMdtraj(EntryPDB):
         same as Entry, but the coordinates are a trajectory of all frames
     """
 
-    def __init__(self, trajectory: md.Trajectory):
+    def __init__(self, trajectory: md.Trajectory, interested_atypes=DEFAULT_ATYPES):
         self.atypes = []
         self.species = []
         self.chemical_shifts = []
@@ -203,6 +206,9 @@ class ChemicalShiftPredictor(torch.nn.Module):
 
     def __init__(self, model_paths):
         super(ChemicalShiftPredictor, self).__init__()
+
+        # Predict only the atom types we have models for
+        self.interested_atypes = list(model_paths)
 
         # Load all models for different atom types
         self.models = self._load_models(model_paths)
@@ -288,7 +294,7 @@ class ChemicalShiftPredictor(torch.nn.Module):
         # have all frames then we can convert it to a dataframe
         df_all = []
 
-        for atype in interested_atypes:
+        for atype in self.interested_atypes:
             cs_all_frames_atype = torch.cat(
                 [batch[atype] for batch in cs_all_batches], dim=0
             )  # [num_frames, num_atoms]
@@ -347,7 +353,7 @@ class ChemicalShiftPredictor(torch.nn.Module):
         cs_all = {}
         num_frames = aevs.shape[0]
 
-        for atype in interested_atypes:
+        for atype in self.interested_atypes:
             # print(f"Predicting {atype} chemical shifts")
             # todo register indices as buffer
             aevs_atype = aevs.index_select(1, indices[atype])
@@ -399,6 +405,7 @@ def load_and_validate_file(
     topology: Optional[str] = None,
     PDB: bool = False,
     TRAJECTORY: bool = False,
+    interested_atypes=DEFAULT_ATYPES,
 ):
     """
     Loads and validates the file at the given file path.
@@ -408,6 +415,7 @@ def load_and_validate_file(
         topology: path to topology file (optional)
         PDB: boolean, True if the file is a PDB file
         TRAJECTORY: boolean, True if the file is a trajectory file
+        interested_atypes: list of atom types to predict
     Returns:
         entry: Entry object with loaded data
     """
@@ -417,14 +425,14 @@ def load_and_validate_file(
         structure = parser.get_structure(entryid, filepath)
 
         assert len(structure) == 1
-        entry = EntryPDB(structure[0])
+        entry = EntryPDB(structure[0], interested_atypes)
 
     elif TRAJECTORY:
         if topology:
             traj = md.load(filepath, top=topology)
         else:
             traj = md.load(filepath)
-        entry = EntryMdtraj(traj)
+        entry = EntryMdtraj(traj, interested_atypes)
 
     if entry.unsupported:
         raise ValueError(
@@ -522,7 +530,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "-atype",
         "--interested_atypes",
-        default=["H", "CA", "CB", "C", "N", "HA"],
+        default=DEFAULT_ATYPES,
         type=parse_atypes,
         help="Atom types to predict for, separated by comma, for example H,HA",
     )
@@ -554,12 +562,14 @@ if __name__ == "__main__":
         entry = None
         format = file_extension.lower()
         if format.startswith(".pdb"):
-            entry = load_and_validate_file(input_file, PDB=True)
+            entry = load_and_validate_file(
+                input_file, PDB=True, interested_atypes=interested_atypes)
         elif format in MDTRAJ_SUPPORTED_FORMATS:
             if args.topology is None:
                 raise ValueError("Topology file is required for trajectory files")
             entry = load_and_validate_file(
-                input_file, topology=args.topology, TRAJECTORY=True)
+                input_file, topology=args.topology, TRAJECTORY=True,
+                interested_atypes=interested_atypes)
         else:
             raise RuntimeError(f'Not supported file format "{format}"')
 
