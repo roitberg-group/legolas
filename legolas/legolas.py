@@ -15,7 +15,7 @@ from Bio.PDB.Structure import Structure
 
 from torchani.utils import ChemicalSymbolsToInts
 from torchani.aev import AEVComputer, ANIAngular, ANIRadial
-from functions import NMR, ens_means, ens_stdevs
+from .functions import NMR, ens_means, ens_stdevs
 
 NUM_MODELS = 5
 
