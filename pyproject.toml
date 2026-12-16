@@ -17,6 +17,7 @@ dependencies = [
     "mdtraj",
     "torch",
     "torchani>=2.7",
+    "tqdm",
 ]
 
 [project.urls]

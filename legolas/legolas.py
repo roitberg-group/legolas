@@ -10,6 +10,7 @@ import torch
 import pandas as pd
 import numpy as np
 import mdtraj as md
+from tqdm import tqdm
 from Bio.PDB import PDBParser
 from Bio.PDB.Structure import Structure
 
@@ -251,13 +252,14 @@ class ChemicalShiftPredictor(torch.nn.Module):
             models[atom_type] = torch.nn.ModuleList(modules)
         return torch.nn.ModuleDict(models)
 
-    def forward(self, entry, batch_size=100):
+    def forward(self, entry, batch_size=100, progress=True):
         """
         Predicts the chemical shift for the given entry and batch size.
 
         Args:
             entry: Entry object containing simulation data
             batch_size: size of mini-batch for memory efficiency
+            progress: show a progress bar over the frames
         Returns:
             df_all: DataFrame of predicted chemical shifts for all atom types
         """
@@ -268,26 +270,28 @@ class ChemicalShiftPredictor(torch.nn.Module):
         num_frames = entry.coordinates.shape[0]
         # compute AEVs and run models for all batches
         cs_all_batches = self._compute_aevs_and_run_models(
-            entry, batch_size, num_frames
+            entry, batch_size, num_frames, progress
         )
 
         # Combine results from all batches and all atom types into a single DataFrame
         df_all = self._combine_all_frames(cs_all_batches, num_frames, entry)
         return df_all
 
-    def _compute_aevs_and_run_models(self, entry, batch_size, num_frames):
+    def _compute_aevs_and_run_models(self, entry, batch_size, num_frames, progress=True):
         cs_all_batches = []
         # We need to do mini-batch processing because of memory limitation
         num_batches = math.ceil(num_frames / batch_size)
 
-        for i in range(num_batches):
-            # Compute AEVs for the current batch
-            aevs_batch = self.compute_batch_aev(entry, i, batch_size)
+        with tqdm(total=num_frames, unit="frame", disable=not progress) as progress_bar:
+            for i in range(num_batches):
+                # Compute AEVs for the current batch
+                aevs_batch = self.compute_batch_aev(entry, i, batch_size)
 
-            # Run the models to predict the chemical shifts
-            chemical_shifts = self.run_models(aevs_batch, entry.res_idx, entry.indices)
+                # Run the models to predict the chemical shifts
+                chemical_shifts = self.run_models(aevs_batch, entry.res_idx, entry.indices)
 
-            cs_all_batches.append(chemical_shifts)
+                cs_all_batches.append(chemical_shifts)
+                progress_bar.update(aevs_batch.shape[0])
 
         return cs_all_batches
 
@@ -555,12 +559,13 @@ def predict(
     interested_atypes=DEFAULT_ATYPES,
     batch_size=10,
     model=None,
+    progress=True,
 ):
     """Predicts the chemical shifts of a PDB or trajectory file."""
     entry = load_entry(input_file, topology, interested_atypes).to(device)
     if model is None:
         model = ChemicalShiftPredictor(get_model_paths(interested_atypes)).to(device)
-    df = model(entry, batch_size)
+    df = model(entry, batch_size, progress)
     return df.sort_values(by=["SEQ_ID", "ATOM_TYPE"]).reset_index(drop=True)
 
 
