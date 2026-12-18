@@ -74,11 +74,15 @@ legolas test/data/A001_1KF3A.pdbH -d results
 ### To use LEGOLAS from Python:
 
 ```python
-from legolas import predict
+from legolas import ChemicalShiftPredictor
+
+# Loads the models of all atom types, or only the requested ones
+predictor = ChemicalShiftPredictor()
+predictor = ChemicalShiftPredictor(requested_atypes=["H", "CA"])
 
 # Returns a pandas DataFrame with the same columns as the .csv output
-df = predict("test/data/A001_1KF3A.pdbH")
-df = predict("trajectory.nc", topology="topology.parm7", requested_atypes=["H", "CA"])
+df = predictor.predict("test/data/A001_1KF3A.pdbH")
+df = predictor.predict("trajectory.nc", topology="topology.parm7")
 ```
 
 ### Expected `.csv` Output

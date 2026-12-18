@@ -4,7 +4,7 @@ import re
 import math
 import argparse
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 import torch
 import pandas as pd
@@ -208,13 +208,17 @@ class ChemicalShiftPredictor(torch.nn.Module):
         ens_stdevs: ensemble standard deviations of chemical shifts
     """
 
-    def __init__(self, model_paths):
+    def __init__(
+        self,
+        requested_atypes: Sequence[str] = DEFAULT_ATYPES,
+        models_dir: str = MODELS_DIR,
+    ):
         super(ChemicalShiftPredictor, self).__init__()
 
-        # Predict only the atom types we have models for
-        self.requested_atypes = list(model_paths)
+        self.requested_atypes = list(requested_atypes)
 
         # Load all models for different atom types
+        model_paths = _get_model_paths(self.requested_atypes, models_dir)
         self.models = self._load_models(model_paths)
 
         radial_terms = ANIRadial.like_2x()
@@ -276,6 +280,19 @@ class ChemicalShiftPredictor(torch.nn.Module):
         # Combine results from all batches and all atom types into a single DataFrame
         df_all = self._combine_all_frames(cs_all_batches, num_frames, entry)
         return df_all
+
+    def predict(
+        self,
+        input_file: str,
+        topology: Optional[str] = None,
+        batch_size: int = 10,
+        progress: bool = True,
+    ) -> pd.DataFrame:
+        """Predicts the chemical shifts of a PDB or trajectory file."""
+        device = next(self.parameters()).device
+        entry = _load_entry(input_file, topology, self.requested_atypes).to(device)
+        df = self(entry, batch_size, progress)
+        return df.sort_values(by=["SEQ_ID", "ATOM_TYPE"]).reset_index(drop=True)
 
     def _compute_aevs_and_run_models(self, entry, batch_size, num_frames, progress=True):
         cs_all_batches = []
@@ -523,7 +540,10 @@ def write_pdbCS(input_pdb_path, df, output_pdbcs_path):
                 f_out.write(line)
 
 
-def get_model_paths(requested_atypes=DEFAULT_ATYPES, models_dir=MODELS_DIR):
+def _get_model_paths(
+    requested_atypes: Sequence[str] = DEFAULT_ATYPES,
+    models_dir: str = MODELS_DIR,
+) -> dict[str, list[str]]:
     """Gets the paths to the 5 ensemble models of every atom type."""
     model_paths = {}
     for atype in requested_atypes:
@@ -534,7 +554,11 @@ def get_model_paths(requested_atypes=DEFAULT_ATYPES, models_dir=MODELS_DIR):
     return model_paths
 
 
-def load_entry(input_file, topology=None, requested_atypes=DEFAULT_ATYPES):
+def _load_entry(
+    input_file: str,
+    topology: Optional[str] = None,
+    requested_atypes: Sequence[str] = DEFAULT_ATYPES,
+) -> EntryPDB:
     """Loads a PDB or trajectory file according to its extension."""
     # Get the file extension
     _, file_extension = os.path.splitext(input_file)
@@ -551,22 +575,6 @@ def load_entry(input_file, topology=None, requested_atypes=DEFAULT_ATYPES):
             input_file, topology=topology, TRAJECTORY=True,
             requested_atypes=requested_atypes)
     raise RuntimeError(f'Not supported file format "{format}"')
-
-
-def predict(
-    input_file,
-    topology=None,
-    requested_atypes=DEFAULT_ATYPES,
-    batch_size=10,
-    model=None,
-    progress=True,
-):
-    """Predicts the chemical shifts of a PDB or trajectory file."""
-    entry = load_entry(input_file, topology, requested_atypes).to(device)
-    if model is None:
-        model = ChemicalShiftPredictor(get_model_paths(requested_atypes)).to(device)
-    df = model(entry, batch_size, progress)
-    return df.sort_values(by=["SEQ_ID", "ATOM_TYPE"]).reset_index(drop=True)
 
 
 def main():
@@ -605,14 +613,12 @@ def main():
     requested_atypes = args.requested_atypes
 
     # Call 5 models, loaded once for all input files
-    model_paths = get_model_paths(requested_atypes)
-    model = ChemicalShiftPredictor(model_paths).to(device)
+    model = ChemicalShiftPredictor(requested_atypes).to(device)
 
     # Can accept single or multiple files
     for input_file in args.input_files:
         # Run LEGOLAS
-        df = predict(
-            input_file, args.topology, requested_atypes, args.batch_size, model)
+        df = model.predict(input_file, args.topology, args.batch_size)
         print(df)
 
         stem = os.path.join(args.output_dir, Path(input_file).stem)
