@@ -78,7 +78,7 @@ from legolas import predict
 
 # Returns a pandas DataFrame with the same columns as the .csv output
 df = predict("test/data/A001_1KF3A.pdbH")
-df = predict("trajectory.nc", topology="topology.parm7", interested_atypes=["H", "CA"])
+df = predict("trajectory.nc", topology="topology.parm7", requested_atypes=["H", "CA"])
 ```
 
 ### Expected `.csv` Output
