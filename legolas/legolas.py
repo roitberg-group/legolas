@@ -256,7 +256,7 @@ class ChemicalShiftPredictor(torch.nn.Module):
             models[atom_type] = torch.nn.ModuleList(modules)
         return torch.nn.ModuleDict(models)
 
-    def forward(self, entry, batch_size=100, progress=True):
+    def forward(self, entry, batch_size=100, progress=False):
         """
         Predicts the chemical shift for the given entry and batch size.
 
@@ -286,7 +286,7 @@ class ChemicalShiftPredictor(torch.nn.Module):
         input_file: str,
         topology: Optional[str] = None,
         batch_size: int = 10,
-        progress: bool = True,
+        progress: bool = False,
     ) -> pd.DataFrame:
         """Predicts the chemical shifts of a PDB or trajectory file."""
         device = next(self.parameters()).device
@@ -294,7 +294,7 @@ class ChemicalShiftPredictor(torch.nn.Module):
         df = self(entry, batch_size, progress)
         return df.sort_values(by=["SEQ_ID", "ATOM_TYPE"]).reset_index(drop=True)
 
-    def _compute_aevs_and_run_models(self, entry, batch_size, num_frames, progress=True):
+    def _compute_aevs_and_run_models(self, entry, batch_size, num_frames, progress=False):
         cs_all_batches = []
         # We need to do mini-batch processing because of memory limitation
         num_batches = math.ceil(num_frames / batch_size)
@@ -618,7 +618,7 @@ def main():
     # Can accept single or multiple files
     for input_file in args.input_files:
         # Run LEGOLAS
-        df = model.predict(input_file, args.topology, args.batch_size)
+        df = model.predict(input_file, args.topology, args.batch_size, progress=True)
         print(df)
 
         stem = os.path.join(args.output_dir, Path(input_file).stem)
