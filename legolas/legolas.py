@@ -589,23 +589,35 @@ def main():
         "-b", "--batch_size", default=10, type=int
     )  # you could change the batch size to fit your GPU memory
     parser.add_argument(
-        "-atype",
-        "--interested_atypes",
+        "-a",
+        "--requested-atypes",
         dest="requested_atypes",
         default=DEFAULT_ATYPES,
         type=parse_atypes,
         help="Atom types to predict for, separated by comma, for example H,HA",
     )
+    # Old name of --requested-atypes, kept for backwards compatibility
     parser.add_argument(
-        "-o",
-        "--output",
+        "-atype",
+        "--interested_atypes",
+        dest="requested_atypes",
+        default=argparse.SUPPRESS,
+        type=parse_atypes,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "-f",
+        "--format",
         choices=["csv", "parquet", "pdbcs", "all"],
         default="all",
         help="Output file format: csv, parquet, pdbcs, or all (default)",
     )
     parser.add_argument(
+        "-o",
+        "--output-dir",
         "-d",
         "--output_dir",
+        dest="output_dir",
         default=".",
         help="Directory where output files are written (default: current directory)",
     )
@@ -624,18 +636,18 @@ def main():
         stem = os.path.join(args.output_dir, Path(input_file).stem)
 
         # Save to CSV, Parquet, PDB
-        if args.output in ["csv", "all"]:
+        if args.format in ["csv", "all"]:
             csv_file = stem + "_cs.csv"
             df.to_csv(csv_file, index=False)
             print(f"Saved to {csv_file}")
 
-        if args.output in ["parquet", "all"]:
+        if args.format in ["parquet", "all"]:
             parquet_file = stem + "_cs.parquet"
             df.to_parquet(parquet_file, index=False)
             print(f"Saved to {parquet_file}")
 
         _, file_extension = os.path.splitext(input_file)
-        if args.output in ["pdbcs", "all"] and file_extension.lower().startswith(
+        if args.format in ["pdbcs", "all"] and file_extension.lower().startswith(
             ".pdb"
         ):
             pdbcs_file = stem + "_cs.pdb"

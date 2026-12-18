@@ -48,7 +48,7 @@ ani build-extensions
 
 ```bash
 # atypes = HA, H, CA, CB, C, N
-legolas <COORDINATES_FILE(S)> [-b BATCH_SIZE] [-atype REQUESTED_ATYPES] [-t TOPOLOGY] [-o OUTPUT_FILETYPE] [-d OUTPUT_DIR]
+legolas <COORDINATES_FILE(S)> [-b BATCH_SIZE] [-a REQUESTED_ATYPES] [-t TOPOLOGY] [-f FORMAT] [-o OUTPUT_DIR]
 ```
 
 ### Examples:
@@ -58,17 +58,17 @@ legolas <COORDINATES_FILE(S)> [-b BATCH_SIZE] [-atype REQUESTED_ATYPES] [-t TOPO
 legolas test/data/A001_1KF3A.pdbH
 
 # Specfy atom types:
-legolas test/data/A001_1KF3A.pdbH -atype H,C,N
+legolas test/data/A001_1KF3A.pdbH -a H,C,N
 
 # Run on molecular dynamics trajectory:
 legolas test/data/{trajectory_file}.nc -t data/{topology_file}.parm7
 
 # Specify output file type ("csv", "parquet", "pdbcs", "all", default=all)
 # pdbcs output file type is only available for PDB inputs (not trajectories)
-legolas test/data/A001_1KF3A.pdbH -o csv,pdbcs
+legolas test/data/A001_1KF3A.pdbH -f csv
 
 # Write the output files to another directory
-legolas test/data/A001_1KF3A.pdbH -d results
+legolas test/data/A001_1KF3A.pdbH -o results
 ```
 
 ### To use LEGOLAS from Python:
