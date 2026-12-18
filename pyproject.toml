@@ -8,7 +8,7 @@ version = "0.1.0"
 description = "Machine learning prediction of protein chemical shifts from PDB structures and MD trajectories"
 readme = "README.md"
 license = { file = "LICENSE" }
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
     "numpy",
     "pandas",
@@ -16,7 +16,7 @@ dependencies = [
     "biopython",
     "mdtraj",
     "torch",
-    "torchani>=2.7",
+    "torchani>=2.16",
     "tqdm",
 ]
 
