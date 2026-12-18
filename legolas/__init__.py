@@ -1,4 +1,4 @@
-from .legolas import (
+from legolas.legolas import (
     DEFAULT_ATYPES,
     ChemicalShiftPredictor,
     get_model_paths,
