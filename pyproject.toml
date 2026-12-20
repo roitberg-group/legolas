@@ -1,0 +1,33 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "legolas"
+version = "0.1.0"
+description = "Machine learning prediction of protein chemical shifts from PDB structures and MD trajectories"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "pandas",
+    "pyarrow",
+    "biopython",
+    "mdtraj",
+    "torch",
+    "torchani>=2.16",
+    "tqdm",
+]
+
+[project.urls]
+Homepage = "https://github.com/roitberg-group/legolas"
+
+[project.scripts]
+legolas = "legolas.legolas:main"
+
+[tool.setuptools]
+packages = ["legolas", "legolas.ens_models"]
+
+[tool.setuptools.package-data]
+"legolas.ens_models" = ["*.pt"]

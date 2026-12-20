@@ -4,20 +4,27 @@ import re
 import math
 import argparse
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 import torch
 import pandas as pd
 import numpy as np
 import mdtraj as md
+from tqdm import tqdm
 from Bio.PDB import PDBParser
 from Bio.PDB.Structure import Structure
 
 from torchani.utils import ChemicalSymbolsToInts
 from torchani.aev import AEVComputer, ANIAngular, ANIRadial
-from functions import NMR, ens_means, ens_stdevs
+from legolas.utils import NMR, ens_means, ens_stdevs
 
 NUM_MODELS = 5
+
+# Atom types predicted by default
+DEFAULT_ATYPES = ["H", "CA", "CB", "C", "N", "HA"]
+
+# Directory with the ensemble model weights, shipped with the package
+MODELS_DIR = os.path.join(os.path.dirname(os.path.realpath(__file__)), "ens_models")
 
 device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
@@ -40,7 +47,7 @@ class EntryPDB:
     SUPPORTED_SPECIES = ["H", "C", "N", "O", "S"]
     ALLOWED_HETFLAG = ["", "W", "H_DOD"]
 
-    def __init__(self, structure: Structure):
+    def __init__(self, structure: Structure, requested_atypes=DEFAULT_ATYPES):
         self.atypes = []
         self.species = []
         self.chemical_shifts = []
@@ -66,7 +73,7 @@ class EntryPDB:
             self.atypes.append(atype)
             if atype == "H" and atom.get_parent().get_resname() == "HOH":
                 continue
-            if atype in interested_atypes:
+            if atype in requested_atypes:
                 self.indices[atype].append(i)
 
             self.res_idx.append(resname_dict[atom.get_parent().get_resname()])
@@ -132,7 +139,7 @@ class EntryMdtraj(EntryPDB):
         same as Entry, but the coordinates are a trajectory of all frames
     """
 
-    def __init__(self, trajectory: md.Trajectory):
+    def __init__(self, trajectory: md.Trajectory, requested_atypes=DEFAULT_ATYPES):
         self.atypes = []
         self.species = []
         self.chemical_shifts = []
@@ -160,7 +167,7 @@ class EntryMdtraj(EntryPDB):
                 atype == "H" and atom.residue.name == "HOH"
             ):  # or atom.residue.name == "HOH":
                 continue
-            if atype in interested_atypes:
+            if atype in requested_atypes:
                 self.indices[atype].append(i)
 
             self.res_idx.append(resname_dict[atom.residue.name])
@@ -201,10 +208,17 @@ class ChemicalShiftPredictor(torch.nn.Module):
         ens_stdevs: ensemble standard deviations of chemical shifts
     """
 
-    def __init__(self, model_paths):
+    def __init__(
+        self,
+        requested_atypes: Sequence[str] = DEFAULT_ATYPES,
+        models_dir: str = MODELS_DIR,
+    ):
         super(ChemicalShiftPredictor, self).__init__()
 
+        self.requested_atypes = list(requested_atypes)
+
         # Load all models for different atom types
+        model_paths = _get_model_paths(self.requested_atypes, models_dir)
         self.models = self._load_models(model_paths)
 
         radial_terms = ANIRadial.like_2x()
@@ -242,13 +256,14 @@ class ChemicalShiftPredictor(torch.nn.Module):
             models[atom_type] = torch.nn.ModuleList(modules)
         return torch.nn.ModuleDict(models)
 
-    def forward(self, entry, batch_size=100):
+    def forward(self, entry, batch_size=100, progress=False):
         """
         Predicts the chemical shift for the given entry and batch size.
 
         Args:
             entry: Entry object containing simulation data
             batch_size: size of mini-batch for memory efficiency
+            progress: show a progress bar over the frames
         Returns:
             df_all: DataFrame of predicted chemical shifts for all atom types
         """
@@ -259,26 +274,41 @@ class ChemicalShiftPredictor(torch.nn.Module):
         num_frames = entry.coordinates.shape[0]
         # compute AEVs and run models for all batches
         cs_all_batches = self._compute_aevs_and_run_models(
-            entry, batch_size, num_frames
+            entry, batch_size, num_frames, progress
         )
 
         # Combine results from all batches and all atom types into a single DataFrame
         df_all = self._combine_all_frames(cs_all_batches, num_frames, entry)
         return df_all
 
-    def _compute_aevs_and_run_models(self, entry, batch_size, num_frames):
+    def predict(
+        self,
+        input_file: str,
+        topology: Optional[str] = None,
+        batch_size: int = 10,
+        progress: bool = False,
+    ) -> pd.DataFrame:
+        """Predicts the chemical shifts of a PDB or trajectory file."""
+        device = next(self.parameters()).device
+        entry = _load_entry(input_file, topology, self.requested_atypes).to(device)
+        df = self(entry, batch_size, progress)
+        return df.sort_values(by=["SEQ_ID", "ATOM_TYPE"]).reset_index(drop=True)
+
+    def _compute_aevs_and_run_models(self, entry, batch_size, num_frames, progress=False):
         cs_all_batches = []
         # We need to do mini-batch processing because of memory limitation
         num_batches = math.ceil(num_frames / batch_size)
 
-        for i in range(num_batches):
-            # Compute AEVs for the current batch
-            aevs_batch = self.compute_batch_aev(entry, i, batch_size)
+        with tqdm(total=num_frames, unit="frame", disable=not progress) as progress_bar:
+            for i in range(num_batches):
+                # Compute AEVs for the current batch
+                aevs_batch = self.compute_batch_aev(entry, i, batch_size)
 
-            # Run the models to predict the chemical shifts
-            chemical_shifts = self.run_models(aevs_batch, entry.res_idx, entry.indices)
+                # Run the models to predict the chemical shifts
+                chemical_shifts = self.run_models(aevs_batch, entry.res_idx, entry.indices)
 
-            cs_all_batches.append(chemical_shifts)
+                cs_all_batches.append(chemical_shifts)
+                progress_bar.update(aevs_batch.shape[0])
 
         return cs_all_batches
 
@@ -288,7 +318,7 @@ class ChemicalShiftPredictor(torch.nn.Module):
         # have all frames then we can convert it to a dataframe
         df_all = []
 
-        for atype in interested_atypes:
+        for atype in self.requested_atypes:
             cs_all_frames_atype = torch.cat(
                 [batch[atype] for batch in cs_all_batches], dim=0
             )  # [num_frames, num_atoms]
@@ -347,7 +377,7 @@ class ChemicalShiftPredictor(torch.nn.Module):
         cs_all = {}
         num_frames = aevs.shape[0]
 
-        for atype in interested_atypes:
+        for atype in self.requested_atypes:
             # print(f"Predicting {atype} chemical shifts")
             # todo register indices as buffer
             aevs_atype = aevs.index_select(1, indices[atype])
@@ -399,6 +429,7 @@ def load_and_validate_file(
     topology: Optional[str] = None,
     PDB: bool = False,
     TRAJECTORY: bool = False,
+    requested_atypes=DEFAULT_ATYPES,
 ):
     """
     Loads and validates the file at the given file path.
@@ -408,6 +439,7 @@ def load_and_validate_file(
         topology: path to topology file (optional)
         PDB: boolean, True if the file is a PDB file
         TRAJECTORY: boolean, True if the file is a trajectory file
+        requested_atypes: list of atom types to predict
     Returns:
         entry: Entry object with loaded data
     """
@@ -417,14 +449,14 @@ def load_and_validate_file(
         structure = parser.get_structure(entryid, filepath)
 
         assert len(structure) == 1
-        entry = EntryPDB(structure[0])
+        entry = EntryPDB(structure[0], requested_atypes)
 
     elif TRAJECTORY:
         if topology:
             traj = md.load(filepath, top=topology)
         else:
             traj = md.load(filepath)
-        entry = EntryMdtraj(traj)
+        entry = EntryMdtraj(traj, requested_atypes)
 
     if entry.unsupported:
         raise ValueError(
@@ -508,7 +540,44 @@ def write_pdbCS(input_pdb_path, df, output_pdbcs_path):
                 f_out.write(line)
 
 
-if __name__ == "__main__":
+def _get_model_paths(
+    requested_atypes: Sequence[str] = DEFAULT_ATYPES,
+    models_dir: str = MODELS_DIR,
+) -> dict[str, list[str]]:
+    """Gets the paths to the 5 ensemble models of every atom type."""
+    model_paths = {}
+    for atype in requested_atypes:
+        model_paths[atype] = [
+            os.path.join(models_dir, f"ens_model_{i+1}_{atype}.pt")
+            for i in range(NUM_MODELS)
+        ]
+    return model_paths
+
+
+def _load_entry(
+    input_file: str,
+    topology: Optional[str] = None,
+    requested_atypes: Sequence[str] = DEFAULT_ATYPES,
+) -> EntryPDB:
+    """Loads a PDB or trajectory file according to its extension."""
+    # Get the file extension
+    _, file_extension = os.path.splitext(input_file)
+
+    # Determine file type and load accordingly
+    format = file_extension.lower()
+    if format.startswith(".pdb"):
+        return load_and_validate_file(
+            input_file, PDB=True, requested_atypes=requested_atypes)
+    if format in MDTRAJ_SUPPORTED_FORMATS:
+        if topology is None:
+            raise ValueError("Topology file is required for trajectory files")
+        return load_and_validate_file(
+            input_file, topology=topology, TRAJECTORY=True,
+            requested_atypes=requested_atypes)
+    raise RuntimeError(f'Not supported file format "{format}"')
+
+
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "input_files",
@@ -520,72 +589,71 @@ if __name__ == "__main__":
         "-b", "--batch_size", default=10, type=int
     )  # you could change the batch size to fit your GPU memory
     parser.add_argument(
-        "-atype",
-        "--interested_atypes",
-        default=["H", "CA", "CB", "C", "N", "HA"],
+        "-a",
+        "--requested-atypes",
+        dest="requested_atypes",
+        default=DEFAULT_ATYPES,
         type=parse_atypes,
         help="Atom types to predict for, separated by comma, for example H,HA",
     )
+    # Old name of --requested-atypes, kept for backwards compatibility
     parser.add_argument(
-        "-o",
-        "--output",
+        "-atype",
+        "--interested_atypes",
+        dest="requested_atypes",
+        default=argparse.SUPPRESS,
+        type=parse_atypes,
+        help=argparse.SUPPRESS,
+    )
+    parser.add_argument(
+        "-f",
+        "--format",
         choices=["csv", "parquet", "pdbcs", "all"],
         default="all",
         help="Output file format: csv, parquet, pdbcs, or all (default)",
     )
+    parser.add_argument(
+        "-o",
+        "--output-dir",
+        "-d",
+        "--output_dir",
+        dest="output_dir",
+        default=".",
+        help="Directory where output files are written (default: current directory)",
+    )
     args = parser.parse_args()
-    interested_atypes = args.interested_atypes
+    requested_atypes = args.requested_atypes
 
-    # Call 5 models
-    script_dir = os.path.dirname(os.path.realpath(__file__))
-    model_paths = {}
-    for atype in interested_atypes:
-        model_paths[atype] = [
-            os.path.join(script_dir, "ens_models", f"ens_model_{i+1}_{atype}.pt")
-            for i in range(NUM_MODELS)
-        ]
+    # Call 5 models, loaded once for all input files
+    model = ChemicalShiftPredictor(requested_atypes).to(device)
 
     # Can accept single or multiple files
     for input_file in args.input_files:
-        # Get the file extension
-        _, file_extension = os.path.splitext(input_file)
-
-        # Determine file type and load accordingly
-        entry = None
-        format = file_extension.lower()
-        if format.startswith(".pdb"):
-            entry = load_and_validate_file(input_file, PDB=True)
-        elif format in MDTRAJ_SUPPORTED_FORMATS:
-            if args.topology is None:
-                raise ValueError("Topology file is required for trajectory files")
-            entry = load_and_validate_file(
-                input_file, topology=args.topology, TRAJECTORY=True)
-        else:
-            raise RuntimeError(f'Not supported file format "{format}"')
-
         # Run LEGOLAS
-        entry = entry.to(device)
-        model = ChemicalShiftPredictor(model_paths).to(device)
-        df = model(entry, args.batch_size)
-        df = df.sort_values(by=["SEQ_ID", "ATOM_TYPE"]).reset_index(drop=True)
+        df = model.predict(input_file, args.topology, args.batch_size, progress=True)
         print(df)
 
-        stem = Path(input_file).stem
+        stem = os.path.join(args.output_dir, Path(input_file).stem)
 
         # Save to CSV, Parquet, PDB
-        if args.output in ["csv", "all"]:
+        if args.format in ["csv", "all"]:
             csv_file = stem + "_cs.csv"
             df.to_csv(csv_file, index=False)
             print(f"Saved to {csv_file}")
 
-        if args.output in ["parquet", "all"]:
+        if args.format in ["parquet", "all"]:
             parquet_file = stem + "_cs.parquet"
             df.to_parquet(parquet_file, index=False)
             print(f"Saved to {parquet_file}")
 
-        if args.output in ["pdbcs", "all"] and file_extension.lower().startswith(
+        _, file_extension = os.path.splitext(input_file)
+        if args.format in ["pdbcs", "all"] and file_extension.lower().startswith(
             ".pdb"
         ):
             pdbcs_file = stem + "_cs.pdb"
             write_pdbCS(input_file, df, pdbcs_file)
             print(f"Saved to {pdbcs_file}")
+
+
+if __name__ == "__main__":
+    main()
